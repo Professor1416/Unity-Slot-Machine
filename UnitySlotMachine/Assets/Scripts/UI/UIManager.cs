@@ -10,7 +10,8 @@ namespace UnitySlotMachine.UI
 {
     /// <summary>
     /// Connects player controls, reel presentation, and HUD readouts to GameManager.
-    /// Never generates RNG outcomes or computes payouts independently.
+    /// Guarantees transactional reel startup, safe cancellation rollback on partial failure
+    /// or reel interruption, duplicate-listener prevention, and single-source-of-truth UI updates.
     /// </summary>
     public sealed class UIManager : MonoBehaviour
     {
@@ -35,6 +36,11 @@ namespace UnitySlotMachine.UI
         [SerializeField] private GameObject leverDownVisual;
 
         private bool _listenersBound;
+        private bool _isStartingSpin;
+        private int _activeSpinId;
+
+        /// <summary>Spin session ID currently tracked by UIManager (0 when idle).</summary>
+        public int ActiveSpinId => _activeSpinId;
 
         /// <summary>Programmatic reference wiring for Editor builder and unit tests.</summary>
         public void ConfigureReferences(
@@ -51,6 +57,8 @@ namespace UnitySlotMachine.UI
             GameObject leverUp = null,
             GameObject leverDown = null)
         {
+            UnbindListeners();
+
             gameManager = manager;
             reels = slotReels;
             balanceText = balanceLabel;
@@ -63,6 +71,11 @@ namespace UnitySlotMachine.UI
             betDecreaseButton = betDecBtn;
             leverUpVisual = leverUp;
             leverDownVisual = leverDown;
+
+            if (isActiveAndEnabled)
+            {
+                BindListeners();
+            }
         }
 
         private void OnEnable()
@@ -75,7 +88,7 @@ namespace UnitySlotMachine.UI
             InitializeUI();
         }
 
-        /// <summary>Binds UI listeners, sets idle reel visuals, and refreshes initial HUD readouts.</summary>
+        /// <summary>Binds UI listeners idempotently, sets idle reel visuals, and refreshes initial HUD readouts.</summary>
         public void InitializeUI()
         {
             BindListeners();
@@ -86,73 +99,117 @@ namespace UnitySlotMachine.UI
 
         private void OnDisable()
         {
+            if (_activeSpinId > 0 && gameManager != null && gameManager.CurrentState == GameState.Spinning)
+            {
+                int interruptedSpinId = _activeSpinId;
+                _activeSpinId = 0;
+                CancelAllReels();
+                gameManager.AbortActiveSpin(interruptedSpinId, "Spin cancelled because UI was disabled.");
+            }
+
             UnbindListeners();
         }
 
-        /// <summary>Triggers a spin through GameManager and animates all three reels to the predetermined result.</summary>
+        /// <summary>
+        /// Pre-validates all reels before deducting bet, starts all three reels transactionally,
+        /// and rolls back cleanly if any reel fails to start.
+        /// </summary>
         public void OnSpinButtonClicked()
         {
-            if (gameManager == null)
+            if (gameManager == null || _isStartingSpin)
             {
                 return;
             }
 
-            if (!gameManager.TryStartSpin(out IReadOnlyList<SymbolDataSO> targetSymbols, out string failureReason))
+            _isStartingSpin = true;
+            try
             {
-                if (resultMessageText != null)
+                if (!gameManager.CanStartSpin(out string precheckReason))
                 {
-                    resultMessageText.text = failureReason;
-                }
+                    if (resultMessageText != null)
+                    {
+                        resultMessageText.text = precheckReason;
+                    }
 
-                RefreshControlsAndReadouts();
-                return;
-            }
-
-            // Bet has been deducted and predetermined results are ready.
-            SetLeverPulled(true);
-            RefreshControlsAndReadouts();
-
-            if (grossPayoutText != null) grossPayoutText.text = "GROSS PAYOUT: -";
-            if (netProfitText != null) netProfitText.text = "NET PROFIT: -";
-            if (resultMessageText != null) resultMessageText.text = "Spinning...";
-
-            SlotConfigSO config = gameManager.Config;
-            if (config == null || reels == null || reels.Length != SlotConfigSO.ExpectedReelCount)
-            {
-                gameManager.AbortActiveSpin("Reels are not properly configured.");
-                SetLeverPulled(false);
-                RefreshControlsAndReadouts();
-                return;
-            }
-
-            for (int i = 0; i < SlotConfigSO.ExpectedReelCount; i++)
-            {
-                SlotReel reel = reels[i];
-                if (reel == null)
-                {
-                    gameManager.AbortActiveSpin($"Missing SlotReel reference at index {i}.");
-                    SetLeverPulled(false);
                     RefreshControlsAndReadouts();
                     return;
                 }
 
-                float startDelay = i * config.ReelStartStagger;
-                float spinDuration = config.SpinDuration + (i * config.ReelStopStagger);
-
-                bool started = reel.SpinTo(
-                    targetSymbols[i],
-                    config.Symbols,
-                    startDelay,
-                    spinDuration,
-                    HandleSingleReelStopped);
-
-                if (!started)
+                SlotConfigSO config = gameManager.Config;
+                if (!ValidateReelsReadyForSpin(config, out string reelCheckError))
                 {
-                    gameManager.AbortActiveSpin($"Failed to start animation on reel {i}.");
-                    SetLeverPulled(false);
+                    if (resultMessageText != null)
+                    {
+                        resultMessageText.text = reelCheckError;
+                    }
+
                     RefreshControlsAndReadouts();
                     return;
                 }
+
+                // Deduct bet once and generate predetermined RNG symbols.
+                if (!gameManager.TryStartSpin(out IReadOnlyList<SymbolDataSO> targetSymbols, out string startFailure))
+                {
+                    if (resultMessageText != null)
+                    {
+                        resultMessageText.text = startFailure;
+                    }
+
+                    RefreshControlsAndReadouts();
+                    return;
+                }
+
+                int spinId = gameManager.CurrentSpinId;
+                if (targetSymbols == null || targetSymbols.Count != SlotConfigSO.ExpectedReelCount)
+                {
+                    AbortStartedSpin(spinId, null, "Invalid spin result count.");
+                    return;
+                }
+
+                // Validate each reel against its assigned predetermined target symbol before launching coroutines.
+                for (int i = 0; i < SlotConfigSO.ExpectedReelCount; i++)
+                {
+                    if (!reels[i].CanSpin(targetSymbols[i], config.Symbols, out string targetError))
+                    {
+                        AbortStartedSpin(spinId, null, targetError);
+                        return;
+                    }
+                }
+
+                _activeSpinId = spinId;
+                SetLeverPulled(true);
+                RefreshControlsAndReadouts();
+
+                if (grossPayoutText != null) grossPayoutText.text = "GROSS PAYOUT: -";
+                if (netProfitText != null) netProfitText.text = "NET PROFIT: -";
+                if (resultMessageText != null) resultMessageText.text = "Spinning...";
+
+                var startedReels = new List<SlotReel>(SlotConfigSO.ExpectedReelCount);
+                for (int i = 0; i < SlotConfigSO.ExpectedReelCount; i++)
+                {
+                    float startDelay = i * config.ReelStartStagger;
+                    float spinDuration = config.SpinDuration + (i * config.ReelStopStagger);
+
+                    bool started = reels[i].SpinTo(
+                        spinId,
+                        targetSymbols[i],
+                        config.Symbols,
+                        startDelay,
+                        spinDuration,
+                        HandleSingleReelStopped);
+
+                    if (!started)
+                    {
+                        AbortStartedSpin(spinId, startedReels, $"Failed to start animation on reel {i}.");
+                        return;
+                    }
+
+                    startedReels.Add(reels[i]);
+                }
+            }
+            finally
+            {
+                _isStartingSpin = false;
             }
         }
 
@@ -213,6 +270,88 @@ namespace UnitySlotMachine.UI
             }
         }
 
+        private bool ValidateReelsReadyForSpin(SlotConfigSO config, out string error)
+        {
+            if (config == null || config.Symbols == null || config.Symbols.Count == 0)
+            {
+                error = "Slot configuration or symbol pool is missing.";
+                return false;
+            }
+
+            SymbolDataSO probeSymbol = config.Symbols[0];
+            if (reels == null || reels.Length != SlotConfigSO.ExpectedReelCount)
+            {
+                error = "Reels are not properly configured.";
+                return false;
+            }
+
+            for (int i = 0; i < SlotConfigSO.ExpectedReelCount; i++)
+            {
+                SlotReel reel = reels[i];
+                if (reel == null)
+                {
+                    error = $"Missing SlotReel reference at index {i}.";
+                    return false;
+                }
+
+                if (!reel.CanSpin(probeSymbol, config.Symbols, out error))
+                {
+                    return false;
+                }
+            }
+
+            error = string.Empty;
+            return true;
+        }
+
+        private void AbortStartedSpin(int spinId, List<SlotReel> startedReels, string reason)
+        {
+            if (startedReels != null)
+            {
+                for (int i = 0; i < startedReels.Count; i++)
+                {
+                    if (startedReels[i] != null)
+                    {
+                        startedReels[i].CancelSpin();
+                    }
+                }
+            }
+            else
+            {
+                CancelAllReels();
+            }
+
+            if (_activeSpinId == spinId)
+            {
+                _activeSpinId = 0;
+            }
+
+            gameManager.AbortActiveSpin(spinId, reason);
+            SetLeverPulled(false);
+            if (resultMessageText != null)
+            {
+                resultMessageText.text = reason;
+            }
+
+            RefreshControlsAndReadouts();
+        }
+
+        private void CancelAllReels()
+        {
+            if (reels == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < reels.Length; i++)
+            {
+                if (reels[i] != null && reels[i].IsSpinning)
+                {
+                    reels[i].CancelSpin();
+                }
+            }
+        }
+
         private void RefreshInitialUI()
         {
             if (grossPayoutText != null) grossPayoutText.text = "GROSS PAYOUT: 0";
@@ -221,14 +360,14 @@ namespace UnitySlotMachine.UI
             RefreshControlsAndReadouts();
         }
 
-        private void HandleSingleReelStopped(int reelIndex)
+        private void HandleSingleReelStopped(int spinId, int reelIndex)
         {
-            if (gameManager == null)
+            if (gameManager == null || spinId <= 0 || spinId != _activeSpinId || spinId != gameManager.CurrentSpinId)
             {
                 return;
             }
 
-            if (!gameManager.NotifyReelStopped(reelIndex, out string failureReason) &&
+            if (!gameManager.NotifyReelStopped(spinId, reelIndex, out string failureReason) &&
                 !string.IsNullOrEmpty(failureReason) &&
                 resultMessageText != null)
             {
@@ -236,10 +375,33 @@ namespace UnitySlotMachine.UI
             }
         }
 
+        private void HandleReelInterrupted(int spinId, int reelIndex)
+        {
+            if (gameManager == null || spinId <= 0 || spinId != _activeSpinId)
+            {
+                return;
+            }
+
+            _activeSpinId = 0;
+            CancelAllReels();
+
+            string abortMessage = $"Spin cancelled because reel {reelIndex} became inactive.";
+            gameManager.AbortActiveSpin(spinId, abortMessage);
+            SetLeverPulled(false);
+
+            if (resultMessageText != null)
+            {
+                resultMessageText.text = abortMessage;
+            }
+
+            RefreshControlsAndReadouts();
+        }
+
         private void HandleGameStateChanged(GameState state)
         {
             if (state == GameState.Idle)
             {
+                _activeSpinId = 0;
                 SetLeverPulled(false);
             }
 
@@ -248,9 +410,10 @@ namespace UnitySlotMachine.UI
 
         private void HandleSpinSettled(SpinOutcome outcome)
         {
+            _activeSpinId = 0;
             SetLeverPulled(false);
             ApplyOutcomeDisplay(outcome);
-            RefreshControlsAndReadouts();
+            RefreshControlsAndReadouts(preserveOutcomeMessage: true);
         }
 
         private void ApplyOutcomeDisplay(SpinOutcome outcome)
@@ -288,7 +451,7 @@ namespace UnitySlotMachine.UI
             }
         }
 
-        private void RefreshControlsAndReadouts()
+        private void RefreshControlsAndReadouts(bool preserveOutcomeMessage = false)
         {
             if (gameManager == null)
             {
@@ -322,8 +485,9 @@ namespace UnitySlotMachine.UI
                 betDecreaseButton.interactable = gameManager.CanDecreaseBet;
             }
 
-            // Show clear insufficient-balance message whenever Idle player cannot cover selected bet
-            if (gameManager.CurrentState == GameState.Idle &&
+            // Show insufficient-balance guidance when Idle player cannot cover selected bet
+            if (!preserveOutcomeMessage &&
+                gameManager.CurrentState == GameState.Idle &&
                 !canSpin &&
                 !string.IsNullOrEmpty(blockReason) &&
                 resultMessageText != null &&
@@ -365,7 +529,7 @@ namespace UnitySlotMachine.UI
         {
             if (_listenersBound)
             {
-                return;
+                UnbindListeners();
             }
 
             if (spinButton != null) spinButton.onClick.AddListener(OnSpinButtonClicked);
@@ -378,16 +542,22 @@ namespace UnitySlotMachine.UI
                 gameManager.OnSpinSettled += HandleSpinSettled;
             }
 
+            if (reels != null)
+            {
+                for (int i = 0; i < reels.Length; i++)
+                {
+                    if (reels[i] != null)
+                    {
+                        reels[i].OnSpinInterrupted += HandleReelInterrupted;
+                    }
+                }
+            }
+
             _listenersBound = true;
         }
 
         private void UnbindListeners()
         {
-            if (!_listenersBound)
-            {
-                return;
-            }
-
             if (spinButton != null) spinButton.onClick.RemoveListener(OnSpinButtonClicked);
             if (betIncreaseButton != null) betIncreaseButton.onClick.RemoveListener(OnBetIncreaseClicked);
             if (betDecreaseButton != null) betDecreaseButton.onClick.RemoveListener(OnBetDecreaseClicked);
@@ -396,6 +566,17 @@ namespace UnitySlotMachine.UI
             {
                 gameManager.OnGameStateChanged -= HandleGameStateChanged;
                 gameManager.OnSpinSettled -= HandleSpinSettled;
+            }
+
+            if (reels != null)
+            {
+                for (int i = 0; i < reels.Length; i++)
+                {
+                    if (reels[i] != null)
+                    {
+                        reels[i].OnSpinInterrupted -= HandleReelInterrupted;
+                    }
+                }
             }
 
             _listenersBound = false;

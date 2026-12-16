@@ -28,6 +28,7 @@ namespace UnitySlotMachine.Core
         private int _stoppedReelCount;
         private int _activeBalanceBeforeSpin;
         private int _activeBet;
+        private int _nextSpinId;
         private bool _hasActiveSpin;
         private bool _hasSettledActiveSpin;
 
@@ -42,6 +43,9 @@ namespace UnitySlotMachine.Core
 
         /// <summary>Current lifecycle state.</summary>
         public GameState CurrentState { get; private set; } = GameState.Idle;
+
+        /// <summary>Monotonically increasing identifier of the active spin (0 when idle).</summary>
+        public int CurrentSpinId { get; private set; }
 
         /// <summary>Current player balance.</summary>
         public int CurrentBalance { get; private set; }
@@ -233,6 +237,8 @@ namespace UnitySlotMachine.Core
                 // 4. Commit active spin tracking and enter Spinning.
                 _activeBalanceBeforeSpin = balanceBefore;
                 _activeBet = betToWager;
+                _nextSpinId++;
+                CurrentSpinId = _nextSpinId;
                 _hasActiveSpin = true;
                 _hasSettledActiveSpin = false;
                 _stoppedReelCount = 0;
@@ -262,12 +268,21 @@ namespace UnitySlotMachine.Core
         }
 
         /// <summary>
-        /// Safely aborts an active spin if visual reel presentation fails to start,
+        /// Safely aborts an active spin if visual reel presentation fails or is interrupted,
         /// rolling back the deducted bet and returning cleanly to Idle.
         /// </summary>
         public bool AbortActiveSpin(string reason)
         {
-            if (!_hasActiveSpin || _hasSettledActiveSpin)
+            return AbortActiveSpin(CurrentSpinId, reason);
+        }
+
+        /// <summary>
+        /// Safely aborts the specified spin session only if it matches the active spin.
+        /// Rejects stale abort requests from earlier cancelled spins.
+        /// </summary>
+        public bool AbortActiveSpin(int spinId, string reason)
+        {
+            if (!_hasActiveSpin || _hasSettledActiveSpin || spinId <= 0 || spinId != CurrentSpinId)
             {
                 return false;
             }
@@ -280,15 +295,30 @@ namespace UnitySlotMachine.Core
         }
 
         /// <summary>
-        /// Records completion of an individual reel animation (index 0..2).
+        /// Records completion of an individual reel animation for the current active spin.
+        /// </summary>
+        public bool NotifyReelStopped(int reelIndex, out string failureReason)
+        {
+            return NotifyReelStopped(CurrentSpinId, reelIndex, out failureReason);
+        }
+
+        /// <summary>
+        /// Records completion of an individual reel animation (index 0..2) bound to spinId.
+        /// Rejects stale callbacks whose spinId does not match CurrentSpinId.
         /// Keeps state in Spinning until all three distinct reels have stopped,
         /// then triggers Evaluating -> Settlement -> Idle automatically.
         /// </summary>
-        public bool NotifyReelStopped(int reelIndex, out string failureReason)
+        public bool NotifyReelStopped(int spinId, int reelIndex, out string failureReason)
         {
             if (CurrentState != GameState.Spinning || !_hasActiveSpin)
             {
                 failureReason = "Cannot notify reel stop without an active spin.";
+                return false;
+            }
+
+            if (spinId <= 0 || spinId != CurrentSpinId)
+            {
+                failureReason = $"Ignored stale reel stop callback for spin {spinId} (active spin: {CurrentSpinId}).";
                 return false;
             }
 
@@ -432,6 +462,7 @@ namespace UnitySlotMachine.Core
 
         private void ResetActiveSpinTracking()
         {
+            CurrentSpinId = 0;
             _hasActiveSpin = false;
             _hasSettledActiveSpin = false;
             _stoppedReelCount = 0;

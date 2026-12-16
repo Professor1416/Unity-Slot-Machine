@@ -275,5 +275,44 @@ namespace UnitySlotMachine.Tests.EditMode
             Assert.AreEqual(-25, gmLoss.LastOutcome.NetProfit);
             Assert.AreEqual(475, gmLoss.CurrentBalance);
         }
+
+        [Test]
+        public void StaleSpinIdCallback_AfterAbortAndNewSpin_IsRejected()
+        {
+            GameManager gm = CreateGameManager();
+            SlotConfigSO config = CreateValidConfig(startingBalance: 500, bets: new[] { 25 });
+            Assert.IsTrue(gm.Initialize(config, requireSprites: false, testSeed: 99));
+
+            Assert.IsTrue(gm.TryStartSpin(out _, out _));
+            int abortedSpinId = gm.CurrentSpinId;
+            Assert.Greater(abortedSpinId, 0);
+
+            // Wrong spinId abort must fail
+            Assert.IsFalse(gm.AbortActiveSpin(abortedSpinId + 99, "Wrong spin id"));
+            Assert.AreEqual(GameState.Spinning, gm.CurrentState);
+
+            // Matching spinId abort rolls back cleanly
+            Assert.IsTrue(gm.AbortActiveSpin(abortedSpinId, "Cancelled"));
+            Assert.AreEqual(GameState.Idle, gm.CurrentState);
+            Assert.AreEqual(500, gm.CurrentBalance);
+            Assert.AreEqual(0, gm.CurrentSpinId);
+
+            // Start a fresh second spin
+            Assert.IsTrue(gm.TryStartSpin(out _, out _));
+            int newSpinId = gm.CurrentSpinId;
+            Assert.Greater(newSpinId, abortedSpinId);
+
+            // Stale reel stop from the aborted spin MUST be ignored even though a new spin is active
+            Assert.IsFalse(gm.NotifyReelStopped(abortedSpinId, 0, out _));
+            Assert.AreEqual(0, gm.StoppedReelCount);
+            Assert.AreEqual(GameState.Spinning, gm.CurrentState);
+
+            // Valid callbacks for newSpinId succeed and settle once
+            Assert.IsTrue(gm.NotifyReelStopped(newSpinId, 0, out _));
+            Assert.IsTrue(gm.NotifyReelStopped(newSpinId, 1, out _));
+            Assert.IsTrue(gm.NotifyReelStopped(newSpinId, 2, out _));
+            Assert.AreEqual(GameState.Idle, gm.CurrentState);
+            Assert.NotNull(gm.LastOutcome);
+        }
     }
 }

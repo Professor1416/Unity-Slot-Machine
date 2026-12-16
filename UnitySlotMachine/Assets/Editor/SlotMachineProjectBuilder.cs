@@ -54,12 +54,21 @@ namespace UnitySlotMachine.Editor
         [MenuItem("Tools/Unity Slot Machine/Build Complete Project")]
         public static void BuildCompleteProject()
         {
+            BuildCompleteProjectWithResult();
+        }
+
+        /// <summary>
+        /// Runs the idempotent project build pipeline and returns true when all assets,
+        /// ScriptableObjects, SlotReel.prefab, MainGame.unity, and Build Settings succeed.
+        /// </summary>
+        public static bool BuildCompleteProjectWithResult()
+        {
             try
             {
                 if (!VerifyRequiredAssetsExist(out string missingReport))
                 {
                     Debug.LogError($"[SlotMachineProjectBuilder] Missing required artwork:\n{missingReport}");
-                    return;
+                    return false;
                 }
 
                 EnsureFolder(ScriptableObjectsFolder);
@@ -75,7 +84,7 @@ namespace UnitySlotMachine.Editor
                 if (!slotConfig.Validate(out string validationError, requireSprites: true))
                 {
                     Debug.LogError($"[SlotMachineProjectBuilder] SlotConfig validation failed: {validationError}");
-                    return;
+                    return false;
                 }
 
                 TMP_FontAsset fontAsset = ResolveTmpFont();
@@ -88,7 +97,7 @@ namespace UnitySlotMachine.Editor
                 if (reelPrefab == null)
                 {
                     Debug.LogError("[SlotMachineProjectBuilder] Failed to create SlotReel.prefab.");
-                    return;
+                    return false;
                 }
 
                 BuildOrUpdateMainGameScene(slotConfig, reelPrefab, fontAsset);
@@ -97,21 +106,36 @@ namespace UnitySlotMachine.Editor
                 AssetDatabase.SaveAssets();
                 AssetDatabase.Refresh();
                 Debug.Log("[SlotMachineProjectBuilder] Complete playable MainGame scene, SlotReel.prefab, and assets built successfully.");
+                return true;
             }
             catch (Exception ex)
             {
                 Debug.LogError($"[SlotMachineProjectBuilder] Build failed: {ex}");
+                return false;
             }
         }
 
-        private static bool VerifyRequiredAssetsExist(out string missingReport)
+        /// <summary>Checks that all required artwork files exist on disk.</summary>
+        public static bool VerifyRequiredAssetsExist(out string missingReport)
         {
-            var missing = new List<string>();
-            for (int i = 0; i < RequiredArtPaths.Length; i++)
+            return VerifyRequiredAssetsExist(RequiredArtPaths, out missingReport);
+        }
+
+        /// <summary>Checks that all provided asset paths exist on disk.</summary>
+        public static bool VerifyRequiredAssetsExist(IEnumerable<string> requiredPaths, out string missingReport)
+        {
+            if (requiredPaths == null)
             {
-                if (!File.Exists(RequiredArtPaths[i]))
+                missingReport = "Required asset path list is null.";
+                return false;
+            }
+
+            var missing = new List<string>();
+            foreach (string path in requiredPaths)
+            {
+                if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 {
-                    missing.Add(RequiredArtPaths[i]);
+                    missing.Add(path ?? "<null>");
                 }
             }
 
@@ -374,8 +398,14 @@ namespace UnitySlotMachine.Editor
                 mainCam.backgroundColor = new Color(0.043f, 0.027f, 0.102f, 1f);
             }
 
-            // Ensure single GameManager
-            GameManager gameManager = UnityEngine.Object.FindObjectOfType<GameManager>();
+            // Ensure single GameManager (remove any accidental duplicates)
+            GameManager[] existingManagers = UnityEngine.Object.FindObjectsOfType<GameManager>(true);
+            GameManager gameManager = existingManagers.Length > 0 ? existingManagers[0] : null;
+            for (int i = 1; i < existingManagers.Length; i++)
+            {
+                UnityEngine.Object.DestroyImmediate(existingManagers[i].gameObject);
+            }
+
             if (gameManager == null)
             {
                 var gmGo = new GameObject("GameManager");
@@ -387,21 +417,23 @@ namespace UnitySlotMachine.Editor
             serializedGm.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(gameManager);
 
-            // Rebuild MainCanvas and EventSystem cleanly to avoid duplicate objects
-            GameObject existingCanvas = GameObject.Find("MainCanvas");
-            if (existingCanvas != null)
+            // Destroy all existing MainCanvas and EventSystem instances cleanly before rebuilding
+            Canvas[] existingCanvases = UnityEngine.Object.FindObjectsOfType<Canvas>(true);
+            for (int i = 0; i < existingCanvases.Length; i++)
             {
-                UnityEngine.Object.DestroyImmediate(existingCanvas);
+                if (existingCanvases[i].gameObject.name == "MainCanvas")
+                {
+                    UnityEngine.Object.DestroyImmediate(existingCanvases[i].gameObject);
+                }
             }
 
-            GameObject existingEventSystem = GameObject.Find("EventSystem");
-            if (existingEventSystem != null)
+            EventSystem[] existingEventSystems = UnityEngine.Object.FindObjectsOfType<EventSystem>(true);
+            for (int i = 0; i < existingEventSystems.Length; i++)
             {
-                UnityEngine.Object.DestroyImmediate(existingEventSystem);
+                UnityEngine.Object.DestroyImmediate(existingEventSystems[i].gameObject);
             }
 
             var eventSystemGo = new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
-            Undo.RegisterCreatedObjectUndo(eventSystemGo, "Create EventSystem");
 
             // Load sprites
             Sprite bgSprite = LoadSingleSprite("Assets/Art/Backgrounds/bg_gradient.png");
@@ -444,8 +476,8 @@ namespace UnitySlotMachine.Editor
             machineRect.anchorMax = new Vector2(0.5f, 0.5f);
             machineRect.pivot = new Vector2(0.5f, 0.5f);
             machineRect.sizeDelta = new Vector2(816f, 624f);
-            machineRect.anchoredPosition = new Vector2(-260f, 0f);
-            machineRect.localScale = new Vector3(1.32f, 1.32f, 1f);
+            machineRect.anchoredPosition = new Vector2(-300f, 0f);
+            machineRect.localScale = new Vector3(1.28f, 1.28f, 1f);
 
             // 3a. Reel Backing (behind symbols)
             Image reelBackingImg = CreateUiImage("ReelBacking", machineRigGo.transform, backingSprite, Image.Type.Simple, true);
@@ -484,16 +516,16 @@ namespace UnitySlotMachine.Editor
                 instantiatedReels[i] = reel;
             }
 
-            // 3c. Center Payline Highlight Marker
+            // 3c. Center Payline Highlight Marker (between reel symbols and foreground bezel)
             var paylineGo = new GameObject("PaylineMarker", typeof(RectTransform), typeof(Image));
             paylineGo.transform.SetParent(machineRigGo.transform, false);
             var paylineRect = paylineGo.GetComponent<RectTransform>();
             paylineRect.anchorMin = new Vector2(0.5f, 0.5f);
             paylineRect.anchorMax = new Vector2(0.5f, 0.5f);
-            paylineRect.sizeDelta = new Vector2(390f, 4f);
+            paylineRect.sizeDelta = new Vector2(376f, 4f);
             paylineRect.anchoredPosition = new Vector2(4.5f, -38.5f);
             var paylineImg = paylineGo.GetComponent<Image>();
-            paylineImg.color = new Color(1f, 0.82f, 0.25f, 0.55f);
+            paylineImg.color = new Color(1f, 0.82f, 0.25f, 0.6f);
             paylineImg.raycastTarget = false;
 
             // 3d. Lever Up (behind CabinetFrame)
@@ -519,48 +551,52 @@ namespace UnitySlotMachine.Editor
             cpRect.anchorMin = new Vector2(0.5f, 0.5f);
             cpRect.anchorMax = new Vector2(0.5f, 0.5f);
             cpRect.pivot = new Vector2(0.5f, 0.5f);
-            cpRect.sizeDelta = new Vector2(560f, 820f);
-            cpRect.anchoredPosition = new Vector2(560f, 0f);
+            cpRect.sizeDelta = new Vector2(560f, 840f);
+            cpRect.anchoredPosition = new Vector2(520f, 0f);
 
             // 4a. Title
             TMP_Text titleText = CreateTmpText("TitleText", controlPanelGo.transform, "UNITY SLOT MACHINE", 40f, FontStyles.Bold, new Color(1f, 0.84f, 0.35f), fontAsset);
-            SetAnchoredBox(titleText.rectTransform, new Vector2(0f, 350f), new Vector2(540f, 70f));
+            SetAnchoredBox(titleText.rectTransform, new Vector2(0f, 360f), new Vector2(540f, 70f));
 
             // 4b. Balance Plaque
             Image balancePlaque = CreateUiImage("BalancePlaque", controlPanelGo.transform, middleBoxSprite, Image.Type.Sliced, false);
-            SetAnchoredBox(balancePlaque.rectTransform, new Vector2(0f, 235f), new Vector2(520f, 115f));
+            balancePlaque.pixelsPerUnitMultiplier = 2f;
+            SetAnchoredBox(balancePlaque.rectTransform, new Vector2(0f, 245f), new Vector2(520f, 115f));
             TMP_Text balanceText = CreateTmpText("BalanceText", balancePlaque.transform, "BALANCE: 1000", 32f, FontStyles.Bold, Color.white, fontAsset);
-            StretchFullWithPadding(balanceText.rectTransform, 28f, 16f);
+            StretchFullWithPadding(balanceText.rectTransform, 36f, 22f);
 
             // 4c. Bet Plaque + Arrow Buttons
             Image betPlaque = CreateUiImage("BetPlaque", controlPanelGo.transform, middleBoxSprite, Image.Type.Sliced, false);
-            SetAnchoredBox(betPlaque.rectTransform, new Vector2(0f, 100f), new Vector2(520f, 120f));
+            betPlaque.pixelsPerUnitMultiplier = 2f;
+            SetAnchoredBox(betPlaque.rectTransform, new Vector2(0f, 110f), new Vector2(520f, 120f));
 
             Button betDecreaseBtn = CreateSpriteSwapButton("BetDecreaseBtn", betPlaque.transform, leftArrowSprites, "LeftArrowBtn");
-            SetAnchoredBox(betDecreaseBtn.GetComponent<RectTransform>(), new Vector2(-180f, 0f), new Vector2(88f, 88f));
+            SetAnchoredBox(betDecreaseBtn.GetComponent<RectTransform>(), new Vector2(-175f, 0f), new Vector2(84f, 84f));
 
             TMP_Text betText = CreateTmpText("BetText", betPlaque.transform, "BET: 10", 30f, FontStyles.Bold, Color.white, fontAsset);
             SetAnchoredBox(betText.rectTransform, new Vector2(0f, 0f), new Vector2(240f, 70f));
 
             Button betIncreaseBtn = CreateSpriteSwapButton("BetIncreaseBtn", betPlaque.transform, rightArrowSprites, "RightArrowBtn");
-            SetAnchoredBox(betIncreaseBtn.GetComponent<RectTransform>(), new Vector2(180f, 0f), new Vector2(88f, 88f));
+            SetAnchoredBox(betIncreaseBtn.GetComponent<RectTransform>(), new Vector2(175f, 0f), new Vector2(84f, 84f));
 
-            // 4d. Result & Payout Panel (popup.png sliced)
+            // 4d. Result & Payout Panel (popup.png sliced with crisp borders)
             Image resultPanel = CreateUiImage("ResultPanel", controlPanelGo.transform, popupSprite, Image.Type.Sliced, false);
-            SetAnchoredBox(resultPanel.rectTransform, new Vector2(0f, -105f), new Vector2(520f, 240f));
+            resultPanel.pixelsPerUnitMultiplier = 2.2f;
+            SetAnchoredBox(resultPanel.rectTransform, new Vector2(0f, -100f), new Vector2(520f, 255f));
 
             TMP_Text resultMessageText = CreateTmpText("ResultMessageText", resultPanel.transform, "Select your bet and press SPIN!", 26f, FontStyles.Bold, new Color(1f, 0.92f, 0.65f), fontAsset);
-            SetAnchoredBox(resultMessageText.rectTransform, new Vector2(0f, 55f), new Vector2(450f, 75f));
+            SetAnchoredBox(resultMessageText.rectTransform, new Vector2(0f, 58f), new Vector2(440f, 76f));
 
             TMP_Text grossPayoutText = CreateTmpText("GrossPayoutText", resultPanel.transform, "GROSS PAYOUT: 0", 24f, FontStyles.Normal, Color.white, fontAsset);
-            SetAnchoredBox(grossPayoutText.rectTransform, new Vector2(0f, -15f), new Vector2(450f, 45f));
+            SetAnchoredBox(grossPayoutText.rectTransform, new Vector2(0f, -14f), new Vector2(440f, 44f));
 
             TMP_Text netProfitText = CreateTmpText("NetProfitText", resultPanel.transform, "NET PROFIT: 0", 24f, FontStyles.Normal, new Color(0.75f, 0.95f, 0.82f), fontAsset);
-            SetAnchoredBox(netProfitText.rectTransform, new Vector2(0f, -65f), new Vector2(450f, 45f));
+            SetAnchoredBox(netProfitText.rectTransform, new Vector2(0f, -64f), new Vector2(440f, 44f));
 
             // 4e. Spin Button
             Image spinImg = CreateUiImage("SpinButton", controlPanelGo.transform, middleBoxSprite, Image.Type.Sliced, false);
-            SetAnchoredBox(spinImg.rectTransform, new Vector2(0f, -315f), new Vector2(420f, 130f));
+            spinImg.pixelsPerUnitMultiplier = 2f;
+            SetAnchoredBox(spinImg.rectTransform, new Vector2(0f, -320f), new Vector2(420f, 130f));
             Button spinButton = spinImg.gameObject.AddComponent<Button>();
             spinButton.targetGraphic = spinImg;
             ColorBlock spinColors = spinButton.colors;
@@ -571,7 +607,7 @@ namespace UnitySlotMachine.Editor
             spinButton.colors = spinColors;
 
             TMP_Text spinLabel = CreateTmpText("SpinLabel", spinImg.transform, "SPIN", 42f, FontStyles.Bold, new Color(1f, 0.92f, 0.55f), fontAsset);
-            StretchFullWithPadding(spinLabel.rectTransform, 20f, 12f);
+            StretchFullWithPadding(spinLabel.rectTransform, 28f, 18f);
 
             // 5. Wire UIManager
             UIManager uiManager = canvasGo.GetComponent<UIManager>();
@@ -719,19 +755,33 @@ namespace UnitySlotMachine.Editor
 
         private static void EnsureBuildSettings()
         {
-            var scenes = new List<EditorBuildSettingsScene>(EditorBuildSettings.scenes);
-            int existingIndex = scenes.FindIndex(s => s.path == MainScenePath);
+            var deduplicated = new List<EditorBuildSettingsScene>();
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            if (existingIndex >= 0)
+            foreach (EditorBuildSettingsScene sceneEntry in EditorBuildSettings.scenes)
             {
-                scenes[existingIndex].enabled = true;
-            }
-            else
-            {
-                scenes.Insert(0, new EditorBuildSettingsScene(MainScenePath, true));
+                if (sceneEntry == null || string.IsNullOrWhiteSpace(sceneEntry.path))
+                {
+                    continue;
+                }
+
+                if (seenPaths.Add(sceneEntry.path))
+                {
+                    if (string.Equals(sceneEntry.path, MainScenePath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        sceneEntry.enabled = true;
+                    }
+
+                    deduplicated.Add(sceneEntry);
+                }
             }
 
-            EditorBuildSettings.scenes = scenes.ToArray();
+            if (!seenPaths.Contains(MainScenePath))
+            {
+                deduplicated.Insert(0, new EditorBuildSettingsScene(MainScenePath, true));
+            }
+
+            EditorBuildSettings.scenes = deduplicated.ToArray();
         }
 
         private static void EnsureFolder(string folderPath)

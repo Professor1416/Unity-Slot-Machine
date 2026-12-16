@@ -5,6 +5,7 @@
     "UnityEngine.TestRunner",
     "UnityEditor.TestRunner",
     "UnitySlotMachine.Runtime",
+    "UnitySlotMachine.Editor",
     "UnityEngine.UI",
     "Unity.TextMeshPro"
   ],
