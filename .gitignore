@@ -51,3 +51,11 @@ UnitySlotMachine/[Bb]uilds/
 .DS_Store
 Thumbs.db
 
+# Local workspace preview runtime (excluded from Unity repository)
+package.json
+bun.lock
+preview-server.mjs
+metadata.json
+node_modules/
+
+
