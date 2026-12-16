@@ -2,7 +2,9 @@
   "name": "UnitySlotMachine.Editor",
   "rootNamespace": "UnitySlotMachine.Editor",
   "references": [
-    "UnitySlotMachine.Runtime"
+    "UnitySlotMachine.Runtime",
+    "UnityEngine.UI",
+    "Unity.TextMeshPro"
   ],
   "includePlatforms": [
     "Editor"

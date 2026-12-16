@@ -1,7 +1,10 @@
 {
   "name": "UnitySlotMachine.Runtime",
   "rootNamespace": "UnitySlotMachine",
-  "references": [],
+  "references": [
+    "UnityEngine.UI",
+    "Unity.TextMeshPro"
+  ],
   "includePlatforms": [],
   "excludePlatforms": [],
   "allowUnsafeCode": false,

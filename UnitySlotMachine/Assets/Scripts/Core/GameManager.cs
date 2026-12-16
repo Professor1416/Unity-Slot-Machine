@@ -10,7 +10,7 @@ namespace UnitySlotMachine.Core
     /// Coordinates the slot machine lifecycle:
     /// Idle -> PreparingSpin -> Spinning -> Evaluating -> Settlement -> Idle.
     /// Ensures single bet deduction, pre-animation RNG generation, reel-stop gating,
-    /// single payout settlement, rollback on failed preparation, and bet preservation.
+    /// single payout settlement, rollback on failed preparation or aborted spin, and bet preservation.
     /// </summary>
     public sealed class GameManager : MonoBehaviour
     {
@@ -30,6 +30,15 @@ namespace UnitySlotMachine.Core
         private int _activeBet;
         private bool _hasActiveSpin;
         private bool _hasSettledActiveSpin;
+
+        /// <summary>Invoked when GameState transitions.</summary>
+        public event Action<GameState> OnGameStateChanged;
+
+        /// <summary>Invoked once when a spin finishes evaluation and settlement.</summary>
+        public event Action<SpinOutcome> OnSpinSettled;
+
+        /// <summary>Read-only access to the active slot configuration.</summary>
+        public SlotConfigSO Config => slotConfig;
 
         /// <summary>Current lifecycle state.</summary>
         public GameState CurrentState { get; private set; } = GameState.Idle;
@@ -52,6 +61,21 @@ namespace UnitySlotMachine.Core
         /// <summary>Number of reels that have reported stopped during the active spin.</summary>
         public int StoppedReelCount => _stoppedReelCount;
 
+        /// <summary>True if the player can increase the bet while Idle.</summary>
+        public bool CanIncreaseBet =>
+            IsInitialized &&
+            CurrentState == GameState.Idle &&
+            !_hasActiveSpin &&
+            slotConfig != null &&
+            _currentBetIndex < slotConfig.AvailableBets.Count - 1;
+
+        /// <summary>True if the player can decrease the bet while Idle.</summary>
+        public bool CanDecreaseBet =>
+            IsInitialized &&
+            CurrentState == GameState.Idle &&
+            !_hasActiveSpin &&
+            _currentBetIndex > 0;
+
         private void Awake()
         {
             if (slotConfig != null)
@@ -67,7 +91,7 @@ namespace UnitySlotMachine.Core
 
         /// <summary>
         /// Initializes runtime balance, initial bet selection, persistent RNG generator, and payout manager.
-        /// Optional testSeed and prepareValidationHook support deterministic unit tests.
+        /// Catches configuration and RNG initialization exceptions safely so state never becomes partially valid.
         /// </summary>
         public bool Initialize(
             SlotConfigSO config,
@@ -76,9 +100,9 @@ namespace UnitySlotMachine.Core
             Func<IReadOnlyList<SymbolDataSO>, int, bool> prepareValidationHook = null)
         {
             IsInitialized = false;
-            CurrentState = GameState.Idle;
             LastOutcome = null;
             ResetActiveSpinTracking();
+            SetState(GameState.Idle);
 
             if (config == null)
             {
@@ -86,27 +110,41 @@ namespace UnitySlotMachine.Core
                 return false;
             }
 
-            if (!config.Validate(out string validationError, requireSprites))
+            try
             {
-                LastStatusMessage = $"Invalid SlotConfigSO: {validationError}";
+                if (!config.Validate(out string validationError, requireSprites))
+                {
+                    LastStatusMessage = $"Invalid SlotConfigSO: {validationError}";
+                    Debug.LogError(LastStatusMessage, this);
+                    return false;
+                }
+
+                slotConfig = config;
+                _resultGenerator = testSeed.HasValue
+                    ? new RandomResultGenerator(config.Symbols, testSeed.Value)
+                    : new RandomResultGenerator(config.Symbols);
+                _payoutManager = new PayoutManager();
+                _prepareValidationHook = prepareValidationHook;
+
+                CurrentBalance = config.StartingBalance;
+                _currentBetIndex = 0;
+                CurrentBet = config.AvailableBets[_currentBetIndex];
+                LastStatusMessage = string.Empty;
+                IsInitialized = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                IsInitialized = false;
+                _resultGenerator = null;
+                _payoutManager = null;
+                _prepareValidationHook = null;
+                CurrentBalance = 0;
+                CurrentBet = 0;
+                LastStatusMessage = $"Initialization failed: {ex.Message}";
                 Debug.LogError(LastStatusMessage, this);
                 return false;
             }
-
-            slotConfig = config;
-            _resultGenerator = testSeed.HasValue
-                ? new RandomResultGenerator(config.Symbols, testSeed.Value)
-                : new RandomResultGenerator(config.Symbols);
-            _payoutManager = new PayoutManager();
-            _prepareValidationHook = prepareValidationHook;
-
-            CurrentBalance = config.StartingBalance;
-            _currentBetIndex = 0;
-            CurrentBet = config.AvailableBets[_currentBetIndex];
-            LastStatusMessage = string.Empty;
-            IsInitialized = true;
-
-            return true;
         }
 
         /// <summary>
@@ -157,7 +195,7 @@ namespace UnitySlotMachine.Core
                 return false;
             }
 
-            CurrentState = GameState.PreparingSpin;
+            SetState(GameState.PreparingSpin);
             int balanceBefore = CurrentBalance;
             int betToWager = CurrentBet;
             bool betDeducted = false;
@@ -175,11 +213,17 @@ namespace UnitySlotMachine.Core
                     }
                 }
 
-                // 2. Deduct bet exactly once.
-                CurrentBalance = balanceBefore - betToWager;
+                // 2. Deduct bet exactly once with overflow and non-negative checks.
+                int balanceAfterBet = checked(balanceBefore - betToWager);
+                if (balanceAfterBet < 0)
+                {
+                    throw new InvalidOperationException("Balance cannot become negative.");
+                }
+
+                CurrentBalance = balanceAfterBet;
                 betDeducted = true;
 
-                // 3. Verify optional preparation invariant (or test rollback hook) before entering Spinning.
+                // 3. Verify optional preparation invariant before entering Spinning.
                 if (_prepareValidationHook != null &&
                     !_prepareValidationHook(Array.AsReadOnly(_spinResultBuffer), betToWager))
                 {
@@ -198,8 +242,8 @@ namespace UnitySlotMachine.Core
                 Array.Copy(_spinResultBuffer, resultCopy, SlotConfigSO.ExpectedReelCount);
                 targetSymbols = Array.AsReadOnly(resultCopy);
 
-                CurrentState = GameState.Spinning;
                 LastStatusMessage = string.Empty;
+                SetState(GameState.Spinning);
                 return true;
             }
             catch (Exception ex)
@@ -210,11 +254,29 @@ namespace UnitySlotMachine.Core
                 }
 
                 ResetActiveSpinTracking();
-                CurrentState = GameState.Idle;
+                SetState(GameState.Idle);
                 failureReason = $"Spin preparation failed: {ex.Message}";
                 LastStatusMessage = failureReason;
                 return false;
             }
+        }
+
+        /// <summary>
+        /// Safely aborts an active spin if visual reel presentation fails to start,
+        /// rolling back the deducted bet and returning cleanly to Idle.
+        /// </summary>
+        public bool AbortActiveSpin(string reason)
+        {
+            if (!_hasActiveSpin || _hasSettledActiveSpin)
+            {
+                return false;
+            }
+
+            CurrentBalance = _activeBalanceBeforeSpin;
+            ResetActiveSpinTracking();
+            LastStatusMessage = string.IsNullOrWhiteSpace(reason) ? "Spin aborted safely." : reason;
+            SetState(GameState.Idle);
+            return true;
         }
 
         /// <summary>
@@ -257,7 +319,6 @@ namespace UnitySlotMachine.Core
         /// <summary>
         /// Settles the active spin only after all three reels have stopped.
         /// Evaluates payout, credits gross payout once, records SpinOutcome, and returns to Idle.
-        /// Rejects settlement if no spin is active, if already settled, or if reels are still spinning.
         /// </summary>
         public bool TrySettleActiveSpin(out SpinOutcome outcome, out string failureReason)
         {
@@ -279,38 +340,40 @@ namespace UnitySlotMachine.Core
 
             try
             {
-                CurrentState = GameState.Evaluating;
+                SetState(GameState.Evaluating);
                 outcome = _payoutManager.EvaluateSpin(_spinResultBuffer, _activeBet, balanceBeforeSpin);
 
-                CurrentState = GameState.Settlement;
+                SetState(GameState.Settlement);
                 _hasSettledActiveSpin = true;
                 _hasActiveSpin = false;
 
-                // Credit gross payout exactly once (bet was already deducted in PreparingSpin).
-                CurrentBalance += outcome.GrossPayout;
+                // Credit gross payout exactly once using checked arithmetic.
+                int settledBalance = checked(CurrentBalance + outcome.GrossPayout);
+                if (settledBalance < 0 || settledBalance != outcome.BalanceAfter)
+                {
+                    throw new InvalidOperationException("Balance reconciliation failed during settlement.");
+                }
 
+                CurrentBalance = settledBalance;
                 LastOutcome = outcome;
                 LastStatusMessage = outcome.IsWin
-                    ? $"Win! Gross payout: {outcome.GrossPayout} (Net: +{outcome.NetProfit})"
-                    : "No match. Try again.";
+                    ? $"WIN! {outcome.ReelResults[0].DisplayName} x3 — Payout: {outcome.GrossPayout}"
+                    : "No match. Try again!";
 
                 failureReason = string.Empty;
+                SetState(GameState.Idle);
+                OnSpinSettled?.Invoke(outcome);
                 return true;
             }
             catch (Exception ex)
             {
-                // Restore pre-spin balance safely if settlement evaluation overflows or fails.
                 CurrentBalance = balanceBeforeSpin;
                 ResetActiveSpinTracking();
                 failureReason = $"Spin settlement failed: {ex.Message}";
                 LastStatusMessage = failureReason;
                 Debug.LogError(failureReason, this);
+                SetState(GameState.Idle);
                 return false;
-            }
-            finally
-            {
-                // Always return to Idle; CurrentBet is preserved without automatic lowering.
-                CurrentState = GameState.Idle;
             }
         }
 
@@ -354,6 +417,17 @@ namespace UnitySlotMachine.Core
             reason = string.Empty;
             LastStatusMessage = string.Empty;
             return true;
+        }
+
+        private void SetState(GameState nextState)
+        {
+            if (CurrentState == nextState)
+            {
+                return;
+            }
+
+            CurrentState = nextState;
+            OnGameStateChanged?.Invoke(nextState);
         }
 
         private void ResetActiveSpinTracking()

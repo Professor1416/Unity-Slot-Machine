@@ -25,6 +25,9 @@ namespace UnitySlotMachine.Data
         [Header("Reel Settings")]
         [SerializeField] private int reelCount = ExpectedReelCount;
 
+        [Min(0f)]
+        [SerializeField] private float reelStartStagger = 0.12f;
+
         [Min(0.1f)]
         [SerializeField] private float spinDuration = 1.5f;
 
@@ -42,6 +45,9 @@ namespace UnitySlotMachine.Data
 
         /// <summary>Configured number of reels (must equal 3).</summary>
         public int ReelCount => reelCount;
+
+        /// <summary>Delay in seconds between consecutive reel spin starts.</summary>
+        public float ReelStartStagger => reelStartStagger;
 
         /// <summary>Base reel spin duration in seconds.</summary>
         public float SpinDuration => spinDuration;
@@ -64,6 +70,12 @@ namespace UnitySlotMachine.Data
             if (startingBalance <= 0)
             {
                 error = $"StartingBalance must be positive (found {startingBalance}).";
+                return false;
+            }
+
+            if (reelStartStagger < 0f)
+            {
+                error = $"ReelStartStagger cannot be negative (found {reelStartStagger}).";
                 return false;
             }
 
@@ -153,7 +165,8 @@ namespace UnitySlotMachine.Data
             int[] bets,
             int reels = ExpectedReelCount,
             float duration = 1.5f,
-            float stagger = 0.4f)
+            float stagger = 0.4f,
+            float startStagger = 0.12f)
         {
             symbols = configuredSymbols ?? throw new ArgumentNullException(nameof(configuredSymbols));
             startingBalance = initialBalance;
@@ -161,6 +174,7 @@ namespace UnitySlotMachine.Data
             reelCount = reels;
             spinDuration = duration;
             reelStopStagger = stagger;
+            reelStartStagger = startStagger;
         }
 
 #if UNITY_EDITOR
@@ -174,6 +188,11 @@ namespace UnitySlotMachine.Data
             if (startingBalance < 1)
             {
                 startingBalance = 1;
+            }
+
+            if (reelStartStagger < 0f)
+            {
+                reelStartStagger = 0f;
             }
 
             if (spinDuration < 0.1f)

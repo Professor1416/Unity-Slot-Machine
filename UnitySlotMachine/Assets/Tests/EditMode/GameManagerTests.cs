@@ -188,5 +188,92 @@ namespace UnitySlotMachine.Tests.EditMode
             Assert.AreEqual(GameState.Idle, gm.CurrentState);
             Assert.AreEqual(100, gm.CurrentBet);
         }
+
+        [Test]
+        public void AbortActiveSpin_RollsBackBalanceAndResetsStateToIdle()
+        {
+            GameManager gm = CreateGameManager();
+            SlotConfigSO config = CreateValidConfig(startingBalance: 500, bets: new[] { 50 });
+            Assert.IsTrue(gm.Initialize(config, requireSprites: false, testSeed: 7));
+
+            Assert.IsTrue(gm.TryStartSpin(out _, out _));
+            Assert.AreEqual(450, gm.CurrentBalance);
+            Assert.AreEqual(GameState.Spinning, gm.CurrentState);
+
+            // Bet change while Spinning must be rejected
+            Assert.IsFalse(gm.TryIncreaseBet(out _));
+            Assert.IsFalse(gm.TryDecreaseBet(out _));
+
+            Assert.IsTrue(gm.AbortActiveSpin("Reel start failed"));
+            Assert.AreEqual(500, gm.CurrentBalance);
+            Assert.AreEqual(GameState.Idle, gm.CurrentState);
+            Assert.IsFalse(gm.AbortActiveSpin("Already idle"));
+        }
+
+        [Test]
+        public void OnSpinSettled_FiresExactlyOnce_OnlyAfterThirdReelStops()
+        {
+            GameManager gm = CreateGameManager();
+            SlotConfigSO config = CreateValidConfig(startingBalance: 1000, bets: new[] { 10 });
+            Assert.IsTrue(gm.Initialize(config, requireSprites: false, testSeed: 101));
+
+            int settledCount = 0;
+            SpinOutcome capturedOutcome = null;
+            gm.OnSpinSettled += outcome =>
+            {
+                settledCount++;
+                capturedOutcome = outcome;
+            };
+
+            Assert.IsTrue(gm.TryStartSpin(out _, out _));
+            Assert.AreEqual(0, settledCount);
+
+            Assert.IsTrue(gm.NotifyReelStopped(0, out _));
+            Assert.IsTrue(gm.NotifyReelStopped(1, out _));
+            Assert.AreEqual(0, settledCount);
+
+            Assert.IsTrue(gm.NotifyReelStopped(2, out _));
+            Assert.AreEqual(1, settledCount);
+            Assert.NotNull(capturedOutcome);
+            Assert.AreEqual(capturedOutcome.BalanceAfter, gm.CurrentBalance);
+        }
+
+        [Test]
+        public void WinAndLossSpins_UpdateBalanceAccurately_ThroughGameManager()
+        {
+            // Guaranteed win with single configured symbol (10x)
+            SymbolDataSO singleSymbol = ScriptableObject.CreateInstance<SymbolDataSO>();
+            singleSymbol.Configure("red_7", "Red 7", 1, 10);
+            SlotConfigSO winConfig = ScriptableObject.CreateInstance<SlotConfigSO>();
+            winConfig.Configure(new List<SymbolDataSO> { singleSymbol }, 500, new[] { 25 });
+            _createdObjects.Add(singleSymbol);
+            _createdObjects.Add(winConfig);
+
+            GameManager gmWin = CreateGameManager();
+            Assert.IsTrue(gmWin.Initialize(winConfig, requireSprites: false, testSeed: 1));
+            Assert.IsTrue(gmWin.TryStartSpin(out _, out _));
+            Assert.AreEqual(475, gmWin.CurrentBalance); // 500 - 25
+            Assert.IsTrue(gmWin.NotifyReelStopped(0, out _));
+            Assert.IsTrue(gmWin.NotifyReelStopped(1, out _));
+            Assert.IsTrue(gmWin.NotifyReelStopped(2, out _));
+            Assert.IsTrue(gmWin.LastOutcome.IsWin);
+            Assert.AreEqual(250, gmWin.LastOutcome.GrossPayout); // 25 * 10
+            Assert.AreEqual(225, gmWin.LastOutcome.NetProfit);   // 250 - 25
+            Assert.AreEqual(725, gmWin.CurrentBalance);          // 500 - 25 + 250
+
+            // Verify loss deducts only the bet using deterministic seed on 4-symbol config
+            GameManager gmLoss = CreateGameManager();
+            SlotConfigSO lossConfig = CreateValidConfig(startingBalance: 500, bets: new[] { 25 });
+            Assert.IsTrue(gmLoss.Initialize(lossConfig, requireSprites: false, testSeed: 42));
+            Assert.IsTrue(gmLoss.TryStartSpin(out IReadOnlyList<SymbolDataSO> targets, out _));
+            Assert.IsFalse(targets[0].SymbolId == targets[1].SymbolId && targets[1].SymbolId == targets[2].SymbolId);
+            Assert.IsTrue(gmLoss.NotifyReelStopped(0, out _));
+            Assert.IsTrue(gmLoss.NotifyReelStopped(1, out _));
+            Assert.IsTrue(gmLoss.NotifyReelStopped(2, out _));
+            Assert.IsFalse(gmLoss.LastOutcome.IsWin);
+            Assert.AreEqual(0, gmLoss.LastOutcome.GrossPayout);
+            Assert.AreEqual(-25, gmLoss.LastOutcome.NetProfit);
+            Assert.AreEqual(475, gmLoss.CurrentBalance);
+        }
     }
 }
