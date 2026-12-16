@@ -1,64 +1,162 @@
-# Unity Slot Machine (`Unity-Slot-Machine`)
+# Unity Slot Machine
 
-A native **Unity 2D** 3-reel, single-payline slot machine built in C# (**Unity `2022.3.50f1`**, Built-in 2D Render Pipeline) targeting WebGL deployment.
+A native **Unity 2D** three-reel, single-payline slot machine built with C# in **Unity 2022.3.50f1** (Built-in Render Pipeline) targeting WebGL.
 
-## Implemented Gameplay & Controls
+---
 
-- **3 Animated Reels:** Independent staggered start and stop coroutines (`SlotReel.cs`) inside `RectMask2D` reel viewports with smooth ease-out deceleration, exact center snapping, spin-session cancellation, and disable/interrupt cleanup.
-- **4 Supplied Symbols:** Red 7 (`slot-symbol1.png`), Cherries (`slot-symbol2.png`), Bell (`slot-symbol3.png`), and Triple BAR (`slot-symbol4.png`).
-- **Single Center Payline:** Three identical symbols across the center row produce a win.
-- **Controls:**
-  - **Bet `<` / `>` Buttons:** Step between configured wager tiers (`10`, `25`, `50`, `100`) while `Idle`.
-  - **SPIN Button:** Starts a spin transactionally when `Idle` and `Balance >= Bet`; disabled during active spins and when balance is insufficient (selected bet is preserved and never auto-lowered).
-- **HUD Displays:** Current Balance, Selected Bet, Gross Payout, Net Profit, and Win / Loss / Insufficient-Balance feedback.
+## Overview
 
-## Game Rules & Payout Formula
+Unity Slot Machine implements a classic three-reel, single-center-payline slot machine using a clean separation between game state, random outcome generation, payout evaluation, reel animation, and UI presentation. Spin outcomes are predetermined using weighted random selection before reel animations start, and the UI locks controls during spins and recovers safely if a reel fails to start or is interrupted mid-spin.
 
-1. On **SPIN**, `UIManager.OnSpinButtonClicked()` pre-validates all three `SlotReel` instances, then `GameManager.TryStartSpin()` generates all 3 predetermined outcomes via `RandomResultGenerator` (one persistent `System.Random` instance, unbiased weighted selection) **before** visual animation begins, assigns a monotonic `CurrentSpinId`, and deducts `Bet` once.
-2. Reels spin visually using `CurrentSpinId` and report completion individually via `NotifyReelStopped(spinId, reelIndex)` (stale callbacks from aborted/earlier spins are rejected). If any reel fails to start or becomes inactive mid-spin, all active reels are cancelled cleanly and the deducted bet is rolled back once.
-3. After all 3 distinct reels stop, `PayoutManager.EvaluateSpin()` settles once:
-   - `Win = (Reel[0].SymbolId == Reel[1].SymbolId) && (Reel[1].SymbolId == Reel[2].SymbolId)`
-   - `GrossPayout = Win ? (Bet * Symbol.PayoutMultiplier) : 0`
-   - `NetProfit = GrossPayout - Bet`
-   - `BalanceAfter = BalanceBefore - Bet + GrossPayout`
+---
 
-### Provisional Balancing Configuration (`SlotConfig.asset`)
+## Features
 
-*(Configurable placeholders because no official paytable document accompanied the artwork.)*
+- Three animated reels with staggered start/stop timing and exact center snapping (`SlotReel`)
+- Persistent `System.Random` weighted symbol selection (`RandomResultGenerator`)
+- Center payline three-of-a-kind matching and evaluation (`PayoutManager`)
+- Configurable symbol weights, multipliers, starting balance, and bet tiers via ScriptableObjects (`SymbolDataSO`, `SlotConfigSO`)
+- Balance tracking and step-based betting controls with bet preservation across spins (`GameManager`)
+- Transactional reel startup, `CurrentSpinId` stale-callback filtering, and reel cancellation/interruption recovery (`GameManager`, `SlotReel`, `UIManager`)
+- Responsive 1920x1080 Screen Space Overlay UI (`CanvasScaler` with Match 0.5) using Unity UI and TextMeshPro
+- Idempotent Unity Editor project builder (`Tools > Unity Slot Machine > Build Complete Project`)
 
-| Symbol | Selection Weight | Gross Payout Multiplier |
-|---|---:|---:|
-| Red 7 | 1 | 10x |
-| Bell | 2 | 5x |
-| BAR | 3 | 3x |
-| Cherries | 4 | 2x |
+---
 
-- **Starting Balance:** `1000`
-- **Bet Options:** `10`, `25`, `50`, `100`
+## Technology Stack
 
-## Project Architecture
+- **Unity `2022.3.50f1`** (Built-in 2D Render Pipeline)
+- **C#**
+- **Unity UI (`com.unity.ugui`)**
+- **TextMeshPro (`com.unity.textmeshpro`)**
+- **ScriptableObjects**
+- **Unity Test Framework (`com.unity.test-framework`)**
+- **WebGL**
 
-- `UnitySlotMachine/Assets/Scripts/Data/` — `SymbolDataSO.cs`, `SlotConfigSO.cs`
-- `UnitySlotMachine/Assets/Scripts/Logic/` — `RandomResultGenerator.cs`, `PayoutManager.cs`
-- `UnitySlotMachine/Assets/Scripts/Core/` — `GameState.cs`, `SpinOutcome.cs`, `GameManager.cs`
-- `UnitySlotMachine/Assets/Scripts/Reels/` — `SlotReel.cs`
-- `UnitySlotMachine/Assets/Scripts/UI/` — `UIManager.cs`
-- `UnitySlotMachine/Assets/Editor/` — `SlotMachineProjectBuilder.cs` (idempotent asset config, sprite slicing, ScriptableObjects, `SlotReel.prefab`, `MainGame.unity`, Build Settings)
-- `UnitySlotMachine/Assets/Tests/EditMode/` — `RandomResultGeneratorTests.cs`, `PayoutManagerTests.cs`, `GameManagerTests.cs`, `SlotReelAndUITests.cs` (28 tests total)
+---
 
-## Local Unity `2022.3.50f1` Verification Checklist
+## Project Structure
 
-1. Open **Unity Hub** $\rightarrow$ **Add project from disk** $\rightarrow$ select `UnitySlotMachine/` with **Unity `2022.3.50f1`** (with WebGL Build Support installed).
-2. Wait for asset import & script compilation; import TMP essentials if prompted (**Window > TextMeshPro > Import TMP Essential Resources**).
-3. Confirm zero Console errors.
-4. Run **`Tools > Unity Slot Machine > Build Complete Project`**.
-5. Open `Assets/Scenes/MainGame.unity` and press **Play**.
-6. Test bet increase/decrease (`<` / `>`), winning and losing spins, reel alignment to predetermined symbols, balance/payout math, and repeated spins.
-7. Run all EditMode tests: **Window > General > Test Runner > EditMode > Run All** (28 tests).
-8. Test Game view aspect ratios (`16:9`, `16:10`, `4:3`).
-9. Export WebGL to `Build/WebGL/` (see `Build/WebGL/README.md`) and test locally over HTTP.
+```text
+Unity-Slot-Machine/
+├── UnitySlotMachine/
+│   ├── Assets/
+│   │   ├── Art/                 # Supplied backgrounds, cabinet layers, symbols, UI chrome, and buttons
+│   │   ├── Audio/               # Reserved for audio assets (currently empty)
+│   │   ├── Documentation/       # AssetInventory.md, FINAL_VERIFICATION.md, and visual reference GIF
+│   │   ├── Editor/              # SlotMachineProjectBuilder.cs & UnitySlotMachine.Editor.asmdef
+│   │   ├── Prefabs/             # Target folder for SlotReel.prefab (generated by Editor builder)
+│   │   ├── Scenes/              # Target folder for MainGame.unity (generated by Editor builder)
+│   │   ├── ScriptableObjects/   # Target folder for Symbol_*.asset & SlotConfig.asset (generated by Editor builder)
+│   │   ├── Scripts/
+│   │   │   ├── Core/            # GameManager.cs, GameState.cs, SpinOutcome.cs
+│   │   │   ├── Data/            # SlotConfigSO.cs, SymbolDataSO.cs
+│   │   │   ├── Logic/           # PayoutManager.cs, RandomResultGenerator.cs
+│   │   │   ├── Reels/           # SlotReel.cs
+│   │   │   └── UI/              # UIManager.cs
+│   │   └── Tests/EditMode/      # 28 EditMode unit & integration tests
+│   ├── Packages/manifest.json
+│   └── ProjectSettings/ProjectVersion.txt
+├── Build/
+│   └── WebGL/                   # Target folder for WebGL build output (README.md only until exported)
+├── .gitignore
+└── README.md
+```
 
-## Honest Verification Status
+---
 
-- **Completed in Workspace:** All runtime C# scripts (`GameManager`, `SlotReel`, `UIManager`, `RandomResultGenerator`, `PayoutManager`, `SymbolDataSO`, `SlotConfigSO`, `GameState`, `SpinOutcome`), assembly definitions, idempotent Editor scene/prefab/asset builder (`SlotMachineProjectBuilder`), and 28 EditMode tests have been audited and updated.
-- **Not Yet Executed (Container Limitation):** Neither Unity `2022.3.50f1` nor a `.git` repository is present in this Linux container. Script compilation in Unity, EditMode Test Runner execution, `Tools > Unity Slot Machine > Build Complete Project` scene/prefab generation, PlayMode testing, WebGL export to `Build/WebGL/`, and `git commit`/`push` must be run locally.
+## Game Rules
+
+1. Choose a bet using the `<` and `>` controls while the machine is `Idle`.
+2. Press **SPIN** to validate balance, generate all three predetermined reel outcomes, deduct the bet once, and start spinning all three reels.
+3. Each reel stops individually from left to right and aligns its predetermined symbol on the center payline.
+4. Three identical symbols (`SymbolId` match) across the center payline produce a win.
+5. Payout is evaluated once after all three reels stop, updating balance and HUD readouts while preserving the selected bet.
+
+---
+
+## Payout System
+
+Each symbol defines a positive integer `SelectionWeight` and `PayoutMultiplier` inside its `SymbolDataSO` asset, collected in `SlotConfigSO`:
+
+- **Win condition:** `Reel[0].SymbolId == Reel[1].SymbolId == Reel[2].SymbolId`
+- **Gross Payout:** `IsWin ? Bet * Symbol.PayoutMultiplier : 0`
+- **Net Profit:** `GrossPayout - Bet`
+- **Post-Spin Balance:** `BalanceBefore - Bet + GrossPayout`
+
+Default values created by `SlotMachineProjectBuilder` (`StartingBalance = 1000`, `AvailableBets = { 10, 25, 50, 100 }`, and symbol weights `1, 2, 3, 4` with multipliers `10x, 5x, 3x, 2x`) are **configurable placeholders**, not official assignment specifications.
+
+---
+
+## Getting Started
+
+> **Current Verification Note:** The C# source code, Editor automation, and tests are implemented in the repository. However, `Assets/Scenes/MainGame.unity`, `Assets/Prefabs/SlotReel.prefab`, and `Assets/ScriptableObjects/*.asset` have not yet been generated or Play-tested inside Unity Editor on this machine. Run the Editor builder step below before opening `MainGame.unity`.
+
+1. Clone the repository:
+   ```bash
+   git clone https://github.com/Professor1416/Unity-Slot-Machine.git
+   ```
+2. Open **Unity Hub**.
+3. Click **Add** $\rightarrow$ **Add project from disk** and select the **`UnitySlotMachine`** directory.
+4. Open the project with **Unity `2022.3.50f1`** (with **WebGL Build Support** installed).
+5. Wait for asset import and script compilation to complete, and import **Window → TextMeshPro → Import TMP Essential Resources** if prompted.
+6. Run **`Tools → Unity Slot Machine → Build Complete Project`** to configure sprite imports/slices and generate `Symbol_*.asset`, `SlotConfig.asset`, `Assets/Prefabs/SlotReel.prefab`, and `Assets/Scenes/MainGame.unity`.
+7. Open **`Assets/Scenes/MainGame.unity`** and press **Play**.
+
+---
+
+## Running Tests
+
+The repository includes **28 EditMode tests** across four files in `UnitySlotMachine/Assets/Tests/EditMode/`:
+
+- `RandomResultGeneratorTests.cs` (5 tests)
+- `PayoutManagerTests.cs` (6 tests)
+- `GameManagerTests.cs` (9 tests)
+- `SlotReelAndUITests.cs` (8 tests)
+
+To execute them in Unity Editor:
+
+1. Open **Window → General → Test Runner**.
+2. Switch to the **EditMode** tab.
+3. Click **Run All**.
+
+*(Status: Tests are authored in source and have **not yet been executed** in Unity Test Runner.)*
+
+---
+
+## WebGL Build
+
+To export a WebGL build locally from Unity `2022.3.50f1`:
+
+1. Confirm `Assets/Scenes/MainGame.unity` is added and enabled in **File → Build Settings**.
+2. Select **WebGL** under Platform and click **Switch Platform**.
+3. In **Player Settings → Publishing Settings**, set **Compression Format** to **Disabled** (or enable **Decompression Fallback**) for compatibility with standard static HTTP hosting.
+4. Click **Build** and select the **`Build/WebGL/`** directory.
+5. Test locally over HTTP:
+   ```bash
+   python -m http.server --directory Build/WebGL 8080
+   ```
+
+**Current WebGL Status:**
+- **Build instructions:** Documented above and in `Build/WebGL/README.md`.
+- **Existing WebGL build:** **None.** `Build/WebGL/` does not yet contain Unity-generated WebGL output.
+- **Tested WebGL build:** **Not yet tested.**
+
+---
+
+## Documentation
+
+- [`UnitySlotMachine/Assets/Documentation/AssetInventory.md`](UnitySlotMachine/Assets/Documentation/AssetInventory.md)
+- [`UnitySlotMachine/Assets/Documentation/FINAL_VERIFICATION.md`](UnitySlotMachine/Assets/Documentation/FINAL_VERIFICATION.md)
+
+---
+
+## Credits
+
+- 2D slot machine cabinet, background, symbol, button, and UI artwork in `UnitySlotMachine/Assets/Art/` and the visual reference animation in `UnitySlotMachine/Assets/Documentation/4tXlXs.gif` are supplied assignment assets.
+
+---
+
+## License
+
+No license file is defined in this repository.

@@ -51,10 +51,3 @@ UnitySlotMachine/[Bb]uilds/
 .DS_Store
 Thumbs.db
 
-# AI Studio container harness (excluded from Unity GitHub repository)
-package.json
-bun.lock
-preview-server.mjs
-metadata.json
-node_modules/
-

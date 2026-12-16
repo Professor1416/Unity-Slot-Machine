@@ -100,7 +100,12 @@ namespace UnitySlotMachine.Editor
                     return false;
                 }
 
-                BuildOrUpdateMainGameScene(slotConfig, reelPrefab, fontAsset);
+                if (!BuildOrUpdateMainGameScene(slotConfig, reelPrefab, fontAsset))
+                {
+                    Debug.LogError("[SlotMachineProjectBuilder] Failed to validate or save MainGame.unity.");
+                    return false;
+                }
+
                 EnsureBuildSettings();
 
                 AssetDatabase.SaveAssets();
@@ -374,6 +379,7 @@ namespace UnitySlotMachine.Editor
 
                 SlotReel reelComp = root.GetComponent<SlotReel>();
                 reelComp.Configure(0, cells, cellSpacing);
+                EditorUtility.SetDirty(reelComp);
 
                 GameObject savedAsset = PrefabUtility.SaveAsPrefabAsset(root, ReelPrefabPath);
                 return savedAsset != null ? savedAsset.GetComponent<SlotReel>() : null;
@@ -384,7 +390,7 @@ namespace UnitySlotMachine.Editor
             }
         }
 
-        private static void BuildOrUpdateMainGameScene(SlotConfigSO slotConfig, SlotReel reelPrefab, TMP_FontAsset fontAsset)
+        private static bool BuildOrUpdateMainGameScene(SlotConfigSO slotConfig, SlotReel reelPrefab, TMP_FontAsset fontAsset)
         {
             Scene scene = File.Exists(MainScenePath)
                 ? EditorSceneManager.OpenScene(MainScenePath, OpenSceneMode.Single)
@@ -626,7 +632,100 @@ namespace UnitySlotMachine.Editor
                 leverDownImg.gameObject);
             EditorUtility.SetDirty(uiManager);
 
-            EditorSceneManager.SaveScene(scene, MainScenePath);
+            if (!ValidateSceneBeforeSave(
+                gameManager,
+                uiManager,
+                instantiatedReels,
+                bgSprite,
+                backingSprite,
+                frameSprite,
+                leverUpSprite,
+                leverDownSprite,
+                middleBoxSprite,
+                popupSprite,
+                rightArrowSprites,
+                leftArrowSprites,
+                spinButton,
+                betIncreaseBtn,
+                betDecreaseBtn,
+                balanceText,
+                betText,
+                grossPayoutText,
+                netProfitText,
+                resultMessageText))
+            {
+                return false;
+            }
+
+            return EditorSceneManager.SaveScene(scene, MainScenePath);
+        }
+
+        private static bool ValidateSceneBeforeSave(
+            GameManager gameManager,
+            UIManager uiManager,
+            SlotReel[] reels,
+            Sprite bgSprite,
+            Sprite backingSprite,
+            Sprite frameSprite,
+            Sprite leverUpSprite,
+            Sprite leverDownSprite,
+            Sprite middleBoxSprite,
+            Sprite popupSprite,
+            Dictionary<string, Sprite> rightArrowSprites,
+            Dictionary<string, Sprite> leftArrowSprites,
+            Button spinButton,
+            Button betIncreaseBtn,
+            Button betDecreaseBtn,
+            TMP_Text balanceText,
+            TMP_Text betText,
+            TMP_Text grossPayoutText,
+            TMP_Text netProfitText,
+            TMP_Text resultMessageText)
+        {
+            if (gameManager == null || gameManager.Config == null || uiManager == null)
+            {
+                Debug.LogError("[SlotMachineProjectBuilder] Missing GameManager, SlotConfigSO, or UIManager reference.");
+                return false;
+            }
+
+            if (reels == null || reels.Length != SlotConfigSO.ExpectedReelCount)
+            {
+                Debug.LogError("[SlotMachineProjectBuilder] Expected 3 instantiated SlotReel instances.");
+                return false;
+            }
+
+            for (int i = 0; i < reels.Length; i++)
+            {
+                if (reels[i] == null)
+                {
+                    Debug.LogError($"[SlotMachineProjectBuilder] SlotReel_{i} is null.");
+                    return false;
+                }
+            }
+
+            if (bgSprite == null || backingSprite == null || frameSprite == null ||
+                leverUpSprite == null || leverDownSprite == null || middleBoxSprite == null || popupSprite == null)
+            {
+                Debug.LogError("[SlotMachineProjectBuilder] One or more required single sprites failed to load.");
+                return false;
+            }
+
+            if (rightArrowSprites == null || !rightArrowSprites.ContainsKey("RightArrowBtn_Normal") ||
+                leftArrowSprites == null || !leftArrowSprites.ContainsKey("LeftArrowBtn_Normal"))
+            {
+                Debug.LogError("[SlotMachineProjectBuilder] Required button sprite slices failed to load.");
+                return false;
+            }
+
+            if (spinButton == null || betIncreaseBtn == null || betDecreaseBtn == null ||
+                balanceText == null || betText == null || grossPayoutText == null ||
+                netProfitText == null || resultMessageText == null)
+            {
+                Debug.LogError("[SlotMachineProjectBuilder] One or more HUD button or TextMeshPro references are missing.");
+                return false;
+            }
+
+            return true;
         }
 
         private static Sprite LoadSingleSprite(string assetPath)
